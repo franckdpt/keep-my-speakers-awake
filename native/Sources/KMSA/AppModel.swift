@@ -4,8 +4,16 @@ import CoreGraphics
 import KMSACore
 import ServiceManagement
 
+struct OutputChoice: Identifiable, Equatable {
+    let uid: String
+    let name: String
+    let connected: Bool
+    var id: String { uid }
+}
+
 @MainActor
 final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    static let outputFilterDefaultsKey = "outputFilter"
     @Published var enabled: Bool {
         didSet {
             guard enabled != oldValue else { return }
@@ -14,7 +22,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             stop()
             nextDue = clock().addingTimeInterval(PlaybackPolicy.interval)
             refresh()
-            if enabled && route.externalOutputUID != nil { play(trigger: .automatic, source: "auto_enabled") }
+            if enabled && isOutputEligible { play(trigger: .automatic, source: "auto_enabled") }
         }
     }
     @Published var volume: Double {
@@ -27,6 +35,8 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             log("settings_changed", ["setting": "smartMode", "value": smartMode]) }
     }
     @Published private(set) var route = HAL.Route()
+    @Published private(set) var outputFilter: OutputFilter
+    @Published private(set) var availableOutputs: [HAL.Output] = []
     @Published private(set) var activity = HAL.Activity(known: false, microphoneBusy: false, outputBusy: false)
     @Published private(set) var macOutputVolume: Double?
     @Published private(set) var captureState: CaptureState = .unknown
@@ -48,6 +58,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var lastHeartbeat = Date.distantPast
     private let defaults: UserDefaults
     private let readRoute: () -> HAL.Route
+    private let readOutputs: () -> [HAL.Output]
     private let readAudio: (UInt32) -> HAL.Activity
     private let readOutputVolume: (UInt32) -> Double?
     private let readIdleSeconds: () -> TimeInterval?
@@ -74,6 +85,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
          readSessionAvailable: (() -> Bool)? = nil,
          readSessionOnConsole: (() -> Bool)? = nil,
          readRoute: @escaping () -> HAL.Route = HAL.route,
+         readOutputs: @escaping () -> [HAL.Output] = HAL.externalOutputs,
          readAudio: @escaping (UInt32) -> HAL.Activity = { HAL.activity(output: $0) },
          readOutputVolume: @escaping (UInt32) -> Double? = HAL.outputVolume,
          readIdleSeconds: @escaping () -> TimeInterval? = AppModel.inputIdleSeconds,
@@ -86,6 +98,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         self.readSessionOnConsole = readSessionOnConsole ?? readSessionAvailable ?? AppModel.consoleSessionOnConsole
         self.defaults = defaults
         self.readRoute = readRoute
+        self.readOutputs = readOutputs
         self.readAudio = readAudio
         self.readOutputVolume = readOutputVolume
         self.readIdleSeconds = readIdleSeconds
@@ -98,9 +111,11 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let storedVolume = defaults.object(forKey: "volume") as? Double ?? 1
         volume = storedVolume.isFinite ? min(1, max(0.05, storedVolume)) : 1
         smartMode = defaults.object(forKey: "smartMode") as? Bool ?? true
+        outputFilter = Self.loadOutputFilter(from: defaults)
         defaults.removeObject(forKey: "meetingPause") // Retire the former manual meeting lock.
         super.init()
         loginEnabled = SMAppService.mainApp.status == .enabled
+        updateAvailableOutputs()
         log("app_started", ["bundlePath": Bundle.main.bundleURL.path])
         refresh()
         observer = HardwareObserver { [weak self] in
@@ -148,8 +163,93 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         return session["CGSSessionScreenIsLocked"] as? Bool != true
     }
 
+    static func loadOutputFilter(from defaults: UserDefaults) -> OutputFilter {
+        guard let data = defaults.data(forKey: outputFilterDefaultsKey),
+              let filter = try? JSONDecoder().decode(OutputFilter.self, from: data) else { return OutputFilter() }
+        return filter
+    }
+
+    private func persistOutputFilter() {
+        if let data = try? JSONEncoder().encode(outputFilter) {
+            defaults.set(data, forKey: Self.outputFilterDefaultsKey)
+        }
+    }
+
+    private func updateAvailableOutputs() {
+        let outputs = readOutputs()
+        if outputs != availableOutputs { availableOutputs = outputs }
+        var updated = outputFilter
+        var renamed = false
+        for output in outputs where updated.outputs[output.uid] != nil && updated.outputs[output.uid] != output.name {
+            updated.outputs[output.uid] = output.name
+            renamed = true
+        }
+        if renamed {
+            outputFilter = updated
+            persistOutputFilter()
+        }
+    }
+
     var unavailableOutputText: String {
         L10n.text(route.outputKind == .builtInSpeakers ? .builtInSpeakers : .noExternalOutput)
+    }
+
+    var inactiveOutputText: String {
+        route.externalOutputUID != nil ? L10n.text(.outputNotActive) : unavailableOutputText
+    }
+
+    private func allows(_ candidate: HAL.Route) -> Bool {
+        guard let uid = candidate.externalOutputUID else { return false }
+        return outputFilter.allows(uid)
+    }
+
+    var isOutputEligible: Bool { allows(route) }
+
+    var outputChoices: [OutputChoice] {
+        let connected = availableOutputs.map { OutputChoice(uid: $0.uid, name: $0.name, connected: true) }
+        let connectedUIDs = Set(availableOutputs.map(\.uid))
+        let disconnected = outputFilter.outputs
+            .filter { !connectedUIDs.contains($0.key) }
+            .map { OutputChoice(uid: $0.key, name: $0.value, connected: false) }
+        return (connected + disconnected).sorted { lhs, rhs in
+            if lhs.connected != rhs.connected { return lhs.connected }
+            let order = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+            return order == .orderedSame ? lhs.uid < rhs.uid : order == .orderedAscending
+        }
+    }
+
+    var outputFilterSummary: String {
+        let base = L10n.text(outputFilter.mode.text)
+        if outputFilter.mode == .only, outputFilter.outputs.isEmpty { return L10n.text(.noOutputsSelected) }
+        guard outputFilter.mode != .all, !outputFilter.outputs.isEmpty else { return base }
+        return "\(base) (\(outputFilter.outputs.count))"
+    }
+
+    func setOutputFilterMode(_ mode: OutputFilterMode) {
+        guard mode != outputFilter.mode else { return }
+        let wasEligible = isOutputEligible
+        var updated = outputFilter
+        updated.mode = mode
+        outputFilter = updated
+        outputFilterChanged(wasEligible: wasEligible, setting: "outputFilterMode", value: mode.rawValue)
+    }
+
+    func setOutputSelected(_ output: OutputChoice, _ selected: Bool) {
+        guard (outputFilter.outputs[output.uid] != nil) != selected else { return }
+        let wasEligible = isOutputEligible
+        var updated = outputFilter
+        if selected { updated.outputs[output.uid] = output.name }
+        else { updated.outputs.removeValue(forKey: output.uid) }
+        outputFilter = updated
+        outputFilterChanged(wasEligible: wasEligible, setting: "selectedOutputs", value: updated.outputs.keys.sorted())
+    }
+
+    private func outputFilterChanged(wasEligible: Bool, setting: String, value: Any) {
+        persistOutputFilter()
+        log("settings_changed", ["setting": setting, "value": value])
+        message = nil
+        refresh()
+        if !wasEligible && isOutputEligible && enabled { nextDue = clock() }
     }
 
     var block: PlaybackBlock? { block(trigger: .automatic) }
@@ -173,6 +273,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         PlaybackPolicy.block(enabled: enabled, trigger: trigger,
                              sessionAvailable: consoleSessionAvailable, screenAvailable: sessionAvailable,
                              externalOutputUID: route.externalOutputUID,
+                             outputFilter: outputFilter,
                              smartMode: smartMode,
                              activityKnown: activity.known, audioBusy: activity.outputBusy,
                              captureState: captureState,
@@ -182,6 +283,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func hardwareChanged() {
         log("hardware_notification")
         // A notification can concern another device. Refresh stops playback if the selected route or policy changes.
+        updateAvailableOutputs()
         refresh()
     }
 
@@ -189,13 +291,15 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         now = clock()
         let current = readRoute()
         if current != route {
-            log("route_changed", ["device": current.device, "externalOutputEligible": current.externalOutputUID != nil,
+            log("route_changed", ["device": current.device,
+                                  "externalOutputEligible": current.externalOutputUID != nil,
+                                  "outputAllowed": current.externalOutputUID.map { outputFilter.allows($0) } ?? false,
                                   "alive": current.alive, "routeError": current.error ?? "none"])
             stop(reason: "route_changed")
             route = current
             message = nil
-            // A newly selected external output becomes eligible on the next tick without a user answer.
-            if route.externalOutputUID != nil { nextDue = now }
+            // A newly eligible output becomes active on the next tick without a user answer.
+            if isOutputEligible { nextDue = now }
         }
         activity = readAudio(route.device)
         macOutputVolume = readOutputVolume(route.device)
@@ -212,13 +316,15 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         captureState = CaptureState.detect(audioKnown: activity.known, microphoneBusy: activity.microphoneBusy)
         if !consoleSessionAvailable || route.externalOutputUID == nil {
             stop(reason: "session_or_route_unavailable")
+        } else if !isOutputEligible {
+            stop(reason: PlaybackBlock.outputNotActive.rawValue)
         } else if captureState != .clear {
             stop(reason: "microphone_protection") // Active or unknown microphone state also interrupts an explicit test.
         } else if playing && block(trigger: currentTrigger) != nil {
             stop(reason: block(trigger: currentTrigger)?.rawValue ?? "policy_changed")
         }
         if playing { status = L10n.text(.wakePlaying) }
-        else if route.externalOutputUID == nil { status = unavailableOutputText }
+        else if !isOutputEligible { status = inactiveOutputText }
         else if let block { status = Self.label(block) }
         else { status = L10n.text(.ready) }
         if profiles.isEmpty { status = L10n.text(.audioFilesUnavailable) }
@@ -234,11 +340,17 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let returned = pendingPresenceReturn
         pendingPresenceReturn = false
         if returned {
-            if smartMode && enabled && route.externalOutputUID != nil && !playing {
+            if smartMode && enabled && isOutputEligible && !playing {
                 play(trigger: .automatic, source: "presence_return")
                 return
             }
-            log("presence_return_skipped", ["reason": !enabled ? "auto_off" : !smartMode ? "smart_off" : playing ? "already_playing" : "no_external_output"])
+            let reason: String
+            if !enabled { reason = "auto_off" }
+            else if !smartMode { reason = "smart_off" }
+            else if playing { reason = "already_playing" }
+            else if route.externalOutputUID == nil { reason = "no_external_output" }
+            else { reason = "output_not_active" }
+            log("presence_return_skipped", ["reason": reason])
         }
         // Discard stale timers after sleep or a long scheduling stall, never catch up with a sound.
         if now.timeIntervalSince(previous) > 60 {
@@ -281,7 +393,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             }
             // The output can change while a file is loading. Recheck immediately before starting.
             let fresh = readRoute()
-            guard fresh == route, fresh.externalOutputUID != nil, consoleSessionAvailable else {
+            guard fresh == route, allows(fresh), consoleSessionAvailable else {
                 hardwareChanged()
                 log("signal_failed", ["source": source, "reason": "route_changed_before_play"])
                 message = L10n.text(.routeChanged)
@@ -414,7 +526,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private func updatePlaybackActivity() {
         // Keep our timer responsive during a listening session, even with no visible
         // window. This does not prevent display sleep or real system sleep.
-        let needed = enabled && smartMode && consoleSessionAvailable && route.externalOutputUID != nil &&
+        let needed = enabled && smartMode && consoleSessionAvailable && isOutputEligible &&
                      activity.known && activity.outputBusy
         if needed && timingActivity == nil {
             timingActivity = ProcessInfo.processInfo.beginActivity(options: Self.playbackActivityOptions,
@@ -435,7 +547,9 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             "sessionAvailable": sessionAvailable, "sessionSuspended": sessionSuspended,
             "sessionOnConsole": readSessionOnConsole(), "screensSleeping": screensSleeping,
             "screenLocked": screenLocked, "backgroundTimingActive": backgroundTimingActive,
-            "externalOutputEligible": route.externalOutputUID != nil, "device": route.device,
+            "externalOutputEligible": route.externalOutputUID != nil,
+            "outputAllowed": isOutputEligible, "outputFilterMode": outputFilter.mode.rawValue,
+            "selectedOutputCount": outputFilter.outputs.count, "device": route.device,
             "activityKnown": activity.known, "microphoneBusy": activity.microphoneBusy,
             "outputBusy": activity.outputBusy, "signalVolume": volume,
             "macOutputVolume": macOutputVolume as Any? ?? NSNull(),
@@ -449,7 +563,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     private func recordState() {
-        let key = "\(enabled)|\(smartMode)|\(sessionAvailable)|\(route.device)|\(route.externalOutputUID != nil)|\(activity.known)|\(activity.microphoneBusy)|\(activity.outputBusy)|\(macOutputVolume.map { Int(($0 * 1000).rounded()) } ?? -1)|\(block?.rawValue ?? "none")|\(playing)"
+        let key = "\(enabled)|\(smartMode)|\(sessionAvailable)|\(route.device)|\(route.externalOutputUID != nil)|\(outputFilter.mode.rawValue)|\(isOutputEligible)|\(activity.known)|\(activity.microphoneBusy)|\(activity.outputBusy)|\(macOutputVolume.map { Int(($0 * 1000).rounded()) } ?? -1)|\(block?.rawValue ?? "none")|\(playing)"
         if key != lastStateKey {
             lastStateKey = key
             log("state_changed")
@@ -465,6 +579,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         case .paused: return L10n.text(.autoPaused)
         case .unavailableSession: return L10n.text(.sessionUnavailable)
         case .wrongOutput: return L10n.text(.noExternalOutput)
+        case .outputNotActive: return L10n.text(.outputNotActive)
         case .unknownActivity: return L10n.text(.unknownAudio)
         case .microphoneInUse: return L10n.text(.microphoneInUse)
         case .unknownCapture: return L10n.text(.unknownMicrophone)

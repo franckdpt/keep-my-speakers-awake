@@ -15,13 +15,13 @@ private func expectNil<T>(_ actual: T?, file: StaticString = #file, line: UInt =
 
 final class PlaybackPolicyTests {
     func block(enabled: Bool = true, test: Bool = false, session: Bool = true, screen: Bool = true,
-               output: String? = "external-a", smart: Bool = true,
+               output: String? = "external-a", filter: OutputFilter = OutputFilter(), smart: Bool = true,
                known: Bool = true, busy: Bool = false,
                capture: CaptureState = .clear,
                idle: TimeInterval? = 0,
                trigger: PlaybackTrigger? = nil) -> PlaybackBlock? {
         PlaybackPolicy.block(enabled: enabled, trigger: trigger ?? (test ? .manualTest : .automatic), sessionAvailable: session, screenAvailable: screen,
-                             externalOutputUID: output, smartMode: smart,
+                             externalOutputUID: output, outputFilter: filter, smartMode: smart,
                              activityKnown: known, audioBusy: busy,
                              captureState: capture, idleSeconds: idle)
     }
@@ -160,6 +160,61 @@ final class PlaybackPolicyTests {
         expectEqual(CaptureState.detect(audioKnown: false, microphoneBusy: false), .unknown)
         expectEqual(CaptureState.detect(audioKnown: false, microphoneBusy: true), .microphone)
     }
+
+    func testOutputFilterModes() {
+        let all = OutputFilter()
+        expectEqual(all.mode, .all)
+        expectEqual(all.outputs.isEmpty, true)
+        expectEqual(all.allows("a"), true)
+        expectEqual(all.allows(""), false)
+        expectEqual(OutputFilter(mode: .all, outputs: ["a": "A"]).allows("b"), true)
+
+        let onlyEmpty = OutputFilter(mode: .only)
+        expectEqual(onlyEmpty.allows("a"), false)
+        expectEqual(onlyEmpty.allows(""), false)
+        let onlyA = OutputFilter(mode: .only, outputs: ["a": "Speaker A"])
+        expectEqual(onlyA.allows("a"), true)
+        expectEqual(onlyA.allows("b"), false)
+
+        let exceptEmpty = OutputFilter(mode: .except)
+        expectEqual(exceptEmpty.allows("a"), true)
+        let exceptA = OutputFilter(mode: .except, outputs: ["a": "Speaker A"])
+        expectEqual(exceptA.allows("a"), false)
+        expectEqual(exceptA.allows("b"), true)
+
+        let data = try! JSONEncoder().encode(onlyA)
+        expectEqual(try! JSONDecoder().decode(OutputFilter.self, from: data), onlyA)
+        expectEqual(OutputFilterMode.allCases.map(\.rawValue), ["all", "only", "except"])
+        expectEqual(OutputFilterMode.all.text.localized(in: .english), "All external outputs")
+        expectEqual(OutputFilterMode.only.text.localized(in: .english), "Selected outputs only")
+        expectEqual(OutputFilterMode.except.text.localized(in: .french), "Toutes sauf les sélectionnées")
+    }
+
+    func testOutputFilterBlocksSignals() {
+        let onlyA = OutputFilter(mode: .only, outputs: ["external-a": "A"])
+        expectNil(block(output: "external-a", filter: onlyA))
+        expectNil(block(test: true, output: "external-a", filter: onlyA))
+        expectEqual(block(output: "external-b", filter: onlyA), .outputNotActive)
+        expectEqual(block(test: true, output: "external-b", filter: onlyA), .outputNotActive)
+        expectEqual(block(output: nil, filter: onlyA), .wrongOutput)
+        expectEqual(block(test: true, output: "external-b", filter: onlyA, smart: false), .outputNotActive)
+        expectEqual(block(output: "external-a", filter: onlyA, capture: .microphone), .microphoneInUse)
+
+        let onlyEmpty = OutputFilter(mode: .only)
+        expectEqual(block(output: "external-a", filter: onlyEmpty), .outputNotActive)
+        expectEqual(block(test: true, output: "external-a", filter: onlyEmpty), .outputNotActive)
+        expectEqual(block(enabled: false, filter: onlyEmpty), .paused) // Existing Auto-off label stays first.
+
+        let exceptA = OutputFilter(mode: .except, outputs: ["external-a": "A"])
+        expectEqual(block(output: "external-a", filter: exceptA), .outputNotActive)
+        expectEqual(block(test: true, output: "external-a", filter: exceptA), .outputNotActive)
+        expectNil(block(output: "external-b", filter: exceptA))
+        expectNil(block(test: true, output: "external-b", filter: exceptA))
+
+        let exceptEmpty = OutputFilter(mode: .except)
+        expectNil(block(output: "external-a", filter: exceptEmpty))
+        expectNil(block(test: true, output: "external-b", filter: exceptEmpty))
+    }
 }
 
 @main
@@ -176,6 +231,8 @@ enum PolicyChecks {
         policy.testPresenceReturnIsOneEventAfterFiveMinutes()
         policy.testPresenceSurvivesSessionSuspension()
         policy.testIdleRequiresBothNoInputAndNoAudio()
+        policy.testOutputFilterModes()
+        policy.testOutputFilterBlocksSignals()
         func classify(_ transport: UInt32 = kAudioDeviceTransportTypeBuiltIn,
                       _ terminals: [UInt32] = [], sources: [UInt32] = [], alive: Bool = true,
                       hasOutput: Bool = true, suboutputs: [OutputKind] = []) -> OutputKind {
@@ -214,7 +271,10 @@ enum PolicyChecks {
         }
         expectEqual(AppText.builtInSpeakers.localized(in: .french), "Haut-parleurs du Mac utilisés · aucun réveil nécessaire")
         expectEqual(AppText.builtInSpeakers.localized(in: .english), "Mac speakers in use · no wake-up needed")
+        expectEqual(AppText.outputNotActive.localized(in: .french), "Sortie actuelle non active pour le réveil")
+        expectEqual(AppText.outputNotActive.localized(in: .english), "Current output not active for wake-ups")
+        expectEqual(AppText.noOutputsSelectedHelp.localized(in: .english), "No outputs selected · wake-ups inactive")
         let updateChecks = runUpdateChecks()
-        print("Passed \(checkCount + updateChecks) native policy, output-classification, localization and update checks (\(updateChecks) update checks). No audio played.")
+        print("Passed \(checkCount + updateChecks) native policy, output-filter, output-classification, localization and update checks (\(updateChecks) update checks). No audio played.")
     }
 }

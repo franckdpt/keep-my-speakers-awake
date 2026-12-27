@@ -252,6 +252,12 @@ Applications before enabling **Ouvrir à la connexion**.
 3. The app detects the selected external output automatically; no speaker confirmation is needed.
    Built-in speakers show **Haut-parleurs du Mac utilisés · aucun réveil nécessaire**.
    An unavailable or unidentified output shows **Aucune sortie audio externe utilisable**.
+   The **Active outputs / Sorties actives** row opens an optional per-output filter:
+   **All external outputs** (default, original behaviour), **Selected outputs only**,
+   or **All except selected outputs**. The checklist lists connected external outputs;
+   ticked devices that disconnect stay listed and keep their selection, and newly
+   connected devices start unticked. In **Selected outputs only**, an empty checklist
+   keeps automatic wake-ups off and disables Test until an output is ticked.
 4. Pause the Chrome extension before testing or enabling the native app, to
    avoid two independent schedules sending signals.
 5. Click **Tester le réveil** to try the existing six-second waveform. Check both
@@ -274,6 +280,12 @@ HDMI/DisplayPort, Thunderbolt, FireWire, PCI and AVB outputs are eligible even
 when the driver omits terminal metadata. Built-in audio uses the selected data
 source or stream terminal to distinguish the Mac's speakers from its analog or
 digital external port. Unknown and virtual outputs remain unavailable.
+The optional output filter matches the current external output's Core Audio UID
+against the saved filter mode and ticked UIDs. A filtered-out output blocks
+automatic wake-ups and manual Test with `outputNotActive`; built-in speakers and
+unavailable outputs remain ineligible. The menu-bar icon is active only when Auto
+is on and the current output passes the filter. Missing filter defaults to All
+external outputs, preserving existing preferences.
 Aggregate/multi-output devices qualify only when every active output member is
 external; input-only members are ignored. A mix containing Mac speakers is blocked.
 This identifies the audio route, not whether a speaker is powered on or whether
@@ -369,9 +381,10 @@ use disabled or temporary loggers and never pollute production history.
 "output/native/Keep My Speakers Awake.app/Contents/MacOS/KMSA" --diagnose
 ```
 
-This prints the current route, external-output eligibility, Core Audio activity state,
-Mac output volume, input idle duration, camera running metadata, and
-packaged profile availability. It does not launch the menu bar app or play audio.
+This prints the current route, output-filter mode and ticked outputs, available
+external outputs, filter eligibility, Core Audio activity state, Mac output volume,
+input idle duration, camera running metadata, and packaged profile availability.
+It does not launch the menu bar app or play audio.
 Device UIDs in this output are local identifiers; no diagnostics are uploaded.
 
 The executable also accepts `--self-check`: it checks the real model's paused
@@ -380,7 +393,9 @@ binding without starting playback or changing the user's saved preferences.
 It also injects active/unknown/idle microphone states with Smart Mode on and off
 to check blocking and immediate recovery without starting actual capture.
 Injected volume checks verify output audio remains eligible at low, high and
-unavailable volume. A simulated hour with a dark/locked screen verifies six
+unavailable volume. Output-filter checks cover All, Selected only and All except
+selected, empty lists, persistence, device changes and built-in exclusion without
+audio. A simulated hour with a dark/locked screen verifies six
 scheduled signals, unchanged signal gain, and the microphone, route, session,
 Auto-off and real-sleep gates, using in-memory players only.
 `KMSAChecks` runs the independent policy, classification and localization checks without a full

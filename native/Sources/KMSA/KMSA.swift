@@ -58,6 +58,7 @@ enum EntryPoint {
             model.refresh()
             let panel = Group {
                 if CommandLine.arguments.contains("--help-content") { SmartModeHelp() }
+                else if CommandLine.arguments.contains("--outputs-content") { OutputFilterView(model: model) }
                 else {
                     ControlPanel(model: model, updater: UpdateModel.preview(
                         available: CommandLine.arguments.contains("--update-available"),
@@ -108,6 +109,7 @@ enum EntryPoint {
             AppModel.runCountdownChecks()
             AppModel.runBackgroundAudioChecks()
             AppModel.runOutputRouteChecks()
+            AppModel.runOutputSelectionChecks()
             let suite = "fr.franckdupont.kmsa.check.\(UUID().uuidString)"
             let defaults = UserDefaults(suiteName: suite)!
             defer { defaults.removePersistentDomain(forName: suite) }
@@ -464,6 +466,9 @@ enum EntryPoint {
             let route = HAL.route()
             struct Diagnostic: Encodable {
                 let route: HAL.Route
+                let outputFilter: OutputFilter
+                let availableOutputs: [HAL.Output]
+                let outputAllowed: Bool
                 let activity: HAL.Activity
                 let camera: CameraHardware.Snapshot
                 let idleSeconds: TimeInterval?
@@ -479,7 +484,10 @@ enum EntryPoint {
             }.map(\.file)
             let activity = HAL.activity(output: route.device)
             let volume = HAL.outputVolume(route.device)
-            let diagnostic = Diagnostic(route: route, activity: activity,
+            let filter = AppModel.loadOutputFilter(from: .standard)
+            let diagnostic = Diagnostic(route: route, outputFilter: filter, availableOutputs: HAL.externalOutputs(),
+                                        outputAllowed: route.externalOutputUID.map(filter.allows) ?? false,
+                                        activity: activity,
                                         camera: CameraHardware.snapshot(), idleSeconds: AppModel.inputIdleSeconds(), macOutputVolume: volume,
                                         profiles: catalog.map(\.id), missingFiles: missing)
             let encoder = JSONEncoder()
@@ -498,7 +506,7 @@ struct KMSAApplication: App {
         MenuBarExtra {
             ControlPanel(model: model, updater: updater).environment(\.locale, L10n.locale)
         } label: {
-            Image(nsImage: MenuBarIcon.image(active: model.enabled && model.route.externalOutputUID != nil, updateAvailable: updater.hasUpdate))
+            Image(nsImage: MenuBarIcon.image(active: model.enabled && model.isOutputEligible, updateAvailable: updater.hasUpdate))
                 .accessibilityLabel(updater.hasUpdate ? "Keep My Speakers Awake — \(L10n.text(.updateAvailable))" : "Keep My Speakers Awake")
                 .help("Keep My Speakers Awake — \(updater.hasUpdate ? L10n.text(.updateAvailable) : model.status)")
         }
@@ -552,6 +560,7 @@ struct ControlPanel: View {
     @ObservedObject var model: AppModel
     @ObservedObject var updater: UpdateModel
     @State private var showingSmartModeHelp = false
+    @State private var showingOutputs = false
     @Environment(\.colorScheme) private var colorScheme
 
     private var anthracite: Color {
@@ -563,21 +572,49 @@ struct ControlPanel: View {
             HStack(spacing: 10) {
                 Image(systemName: "hifispeaker.fill")
                     .font(.system(size: 30))
-                    .foregroundStyle(model.enabled && model.route.externalOutputUID != nil ? Color.green : anthracite)
+                    .foregroundStyle(model.enabled && model.isOutputEligible ? Color.green : anthracite)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Keep My Speakers Awake").font(.headline)
                     Text(L10n.text(.subtitle)).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
                 Toggle(L10n.text(.enableApp), isOn: Binding(
-                    get: { model.enabled && model.route.externalOutputUID != nil },
+                    get: { model.enabled && model.isOutputEligible },
                     set: { model.enabled = $0 }
                 ))
                     .labelsHidden().toggleStyle(.switch).controlSize(.small).fixedSize()
-                    .disabled(model.route.externalOutputUID == nil)
+                    .disabled(!model.isOutputEligible)
             }
 
-            if model.route.externalOutputUID != nil {
+            Button { showingOutputs.toggle() } label: {
+                HStack(spacing: 6) {
+                    Text(L10n.text(.activeOutputs)).font(.subheadline)
+                    Spacer(minLength: 8)
+                    Text(model.outputFilterSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 7)
+                .padding(.horizontal, 9)
+                .frame(maxWidth: .infinity)
+                .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.04),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(L10n.text(.activeOutputsHelp))
+            .accessibilityLabel(L10n.text(.activeOutputs))
+            .accessibilityValue(model.outputFilterSummary)
+            .popover(isPresented: $showingOutputs, arrowEdge: .top) {
+                OutputFilterView(model: model)
+            }
+
+            if model.isOutputEligible {
                 VStack(spacing: 5) {
                     HStack {
                         Text(L10n.text(.wakeVolume)).font(.subheadline)
@@ -629,8 +666,8 @@ struct ControlPanel: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if model.route.externalOutputUID == nil {
-                Text(model.unavailableOutputText)
+            if !model.isOutputEligible {
+                Text(model.inactiveOutputText)
                     .fixedSize(horizontal: false, vertical: true)
                     .font(.subheadline).foregroundStyle(.secondary)
             }
@@ -661,6 +698,75 @@ struct ControlPanel: View {
         .background(PanelCorners())
     }
 
+}
+
+struct OutputFilterView: View {
+    @ObservedObject var model: AppModel
+
+    private var checklistTitle: AppText {
+        switch model.outputFilter.mode {
+        case .all: return .outputsForFilteredModes
+        case .only: return .wakeOnlyOn
+        case .except: return .neverWake
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L10n.text(.activeOutputs)).font(.headline)
+            Picker(L10n.text(.activeOutputs), selection: Binding(
+                get: { model.outputFilter.mode },
+                set: { model.setOutputFilterMode($0) }
+            )) {
+                ForEach(OutputFilterMode.allCases, id: \.self) { mode in
+                    Text(L10n.text(mode.text)).tag(mode)
+                }
+            }
+            .pickerStyle(.radioGroup)
+            .labelsHidden()
+
+            Divider()
+
+            Text(L10n.text(checklistTitle)).font(.caption).foregroundStyle(.secondary)
+            if model.outputChoices.isEmpty {
+                Text(L10n.text(.noExternalOutputs)).font(.callout).foregroundStyle(.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(model.outputChoices) { output in
+                        outputRow(output)
+                    }
+                }
+            }
+            if model.outputFilter.mode == .only && model.outputFilter.outputs.isEmpty {
+                Text(L10n.text(.noOutputsSelectedHelp)).font(.caption).foregroundStyle(.secondary)
+            }
+            Text(L10n.text(.activeOutputsHelp)).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(width: 310, alignment: .leading)
+    }
+
+    private func outputRow(_ output: OutputChoice) -> some View {
+        let isCurrent = model.route.externalOutputUID == output.uid
+        return Toggle(isOn: Binding(
+            get: { model.outputFilter.outputs[output.uid] != nil },
+            set: { model.setOutputSelected(output, $0) }
+        )) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(output.name).foregroundStyle(output.connected ? Color.primary : Color.secondary)
+                if !output.connected || isCurrent {
+                    HStack(spacing: 6) {
+                        if isCurrent { Text(L10n.text(.currentOutputBadge)) }
+                        if !output.connected { Text(L10n.text(.notConnectedOutput)) }
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .toggleStyle(.checkbox)
+    }
 }
 
 // Clip the existing AppKit panel surface, retaining its system material and shadow.

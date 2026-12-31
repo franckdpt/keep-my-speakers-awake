@@ -63,12 +63,33 @@ enum HAL {
         var externalOutputUID: String? { outputKind == .external && alive && !uid.isEmpty ? uid : nil }
     }
 
+    struct Output: Codable, Equatable {
+        let uid: String
+        let name: String
+    }
+
     static func route() -> Route {
         do {
             let device = try scalar(system, kAudioHardwarePropertyDefaultOutputDevice)
             return try route(device: device, visited: [])
         } catch {
             return Route(error: String(describing: error))
+        }
+    }
+
+    /// Connected, alive external outputs using the same classification as route().
+    static func externalOutputs() -> [Output] {
+        let devices = (try? list(system, kAudioHardwarePropertyDevices)) ?? []
+        var seen = Set<String>()
+        var outputs: [Output] = []
+        for device in devices {
+            guard let route = try? route(device: device, visited: []),
+                  let uid = route.externalOutputUID, seen.insert(uid).inserted else { continue }
+            outputs.append(Output(uid: uid, name: route.name))
+        }
+        return outputs.sorted {
+            let order = $0.name.localizedCaseInsensitiveCompare($1.name)
+            return order == .orderedSame ? $0.uid < $1.uid : order == .orderedAscending
         }
     }
 

@@ -15,13 +15,13 @@ private func expectNil<T>(_ actual: T?, file: StaticString = #file, line: UInt =
 
 final class PlaybackPolicyTests {
     func block(enabled: Bool = true, test: Bool = false, session: Bool = true, screen: Bool = true,
-               output: String? = "external-a", smart: Bool = true,
+               output: String? = "external-a", filter: OutputFilter = OutputFilter(), smart: Bool = true,
                known: Bool = true, busy: Bool = false,
                capture: CaptureState = .clear,
                idle: TimeInterval? = 0,
                trigger: PlaybackTrigger? = nil) -> PlaybackBlock? {
         PlaybackPolicy.block(enabled: enabled, trigger: trigger ?? (test ? .manualTest : .automatic), sessionAvailable: session, screenAvailable: screen,
-                             externalOutputUID: output, smartMode: smart,
+                             externalOutputUID: output, outputFilter: filter, smartMode: smart,
                              activityKnown: known, audioBusy: busy,
                              captureState: capture, idleSeconds: idle)
     }
@@ -160,6 +160,98 @@ final class PlaybackPolicyTests {
         expectEqual(CaptureState.detect(audioKnown: false, microphoneBusy: false), .unknown)
         expectEqual(CaptureState.detect(audioKnown: false, microphoneBusy: true), .microphone)
     }
+
+    func testOutputFilterModes() {
+        let all = OutputFilter()
+        expectEqual(all.mode, .all)
+        expectEqual(all.outputs.isEmpty, true)
+        expectEqual(all.allows("a"), true)
+        expectEqual(all.allows(""), false)
+        expectEqual(OutputFilter(mode: .all, outputs: ["a": "A"]).allows("b"), true)
+
+        let onlyEmpty = OutputFilter(mode: .only)
+        expectEqual(onlyEmpty.allows("a"), false)
+        expectEqual(onlyEmpty.allows(""), false)
+        let onlyA = OutputFilter(mode: .only, outputs: ["a": "Speaker A"])
+        expectEqual(onlyA.allows("a"), true)
+        expectEqual(onlyA.allows("b"), false)
+
+        let exceptEmpty = OutputFilter(mode: .except)
+        expectEqual(exceptEmpty.allows("a"), true)
+        let exceptA = OutputFilter(mode: .except, outputs: ["a": "Speaker A"])
+        expectEqual(exceptA.allows("a"), false)
+        expectEqual(exceptA.allows("b"), true)
+
+        let data = try! JSONEncoder().encode(onlyA)
+        expectEqual(try! JSONDecoder().decode(OutputFilter.self, from: data), onlyA)
+        expectEqual(OutputFilterMode.allCases.map(\.rawValue), ["all", "only", "except"])
+
+        // Display UIDs gain a stream suffix after re-enumeration; the base UID is stable.
+        let displayBase = "1E6D0677-0000-0000-081C-0103803C2278"
+        let displaySuffixed = displayBase + "_0C80D020"
+        expectEqual(OutputFilter.canonicalUID(displaySuffixed), displayBase)
+        expectEqual(OutputFilter.canonicalUID(displayBase), displayBase)
+        expectEqual(OutputFilter.canonicalUID(displaySuffixed + "_1A2B3C4D"), displayBase)
+        expectEqual(OutputFilter.canonicalUID("device_1234567"), "device_1234567")
+        expectEqual(OutputFilter.canonicalUID("device_123456789"), "device_123456789")
+        expectEqual(OutputFilter.canonicalUID("device_ZZZZZZZZ"), "device_ZZZZZZZZ")
+        expectEqual(OutputFilter.canonicalUID("  " + displaySuffixed + " "), displayBase)
+        expectEqual(OutputFilter.canonicalUID(""), "")
+        let usbUID = "AppleUSBAudioEngine:Samson Technologies:Samson Q2U Microphone:160000:2,1"
+        expectEqual(OutputFilter.canonicalUID(usbUID), usbUID)
+
+        let tickedBase = OutputFilter(mode: .only, outputs: [displayBase: "LG HDR 4K"])
+        expectEqual(tickedBase.allows(displaySuffixed), true)
+        expectEqual(tickedBase.allows(displayBase), true)
+        let tickedSuffixed = OutputFilter(mode: .only, outputs: [displaySuffixed: "LG HDR 4K"])
+        expectEqual(tickedSuffixed.outputs, [displayBase: "LG HDR 4K"])
+        expectEqual(tickedSuffixed.allows(displayBase), true)
+        let legacyJSON = Data(#"{"mode":"only","outputs":{"1E6D0677-0000-0000-081C-0103803C2278_0C80D020":"LG HDR 4K"}}"#.utf8)
+        expectEqual(try! JSONDecoder().decode(OutputFilter.self, from: legacyJSON), tickedBase)
+        let exceptSuffixed = OutputFilter(mode: .except, outputs: [displaySuffixed: "LG HDR 4K"])
+        expectEqual(exceptSuffixed.allows(displayBase), false)
+        expectEqual(exceptSuffixed.allows(displaySuffixed), false)
+        expectEqual(exceptSuffixed.allows("5A63346B-0000-0000-0C1E-0104B53C2278_0C80E020"), true)
+        expectEqual(OutputFilterMode.all.text.localized(in: .english), "All external outputs")
+        expectEqual(OutputFilterMode.only.text.localized(in: .english), "Selected outputs only")
+        expectEqual(OutputFilterMode.except.text.localized(in: .french), "Toutes sauf les sélectionnées")
+    }
+
+    func testOutputFilterBlocksSignals() {
+        let onlyA = OutputFilter(mode: .only, outputs: ["external-a": "A"])
+        expectNil(block(output: "external-a", filter: onlyA))
+        expectNil(block(test: true, output: "external-a", filter: onlyA))
+        expectEqual(block(output: "external-b", filter: onlyA), .outputNotActive)
+        expectEqual(block(test: true, output: "external-b", filter: onlyA), .outputNotActive)
+        expectEqual(block(output: nil, filter: onlyA), .wrongOutput)
+        expectEqual(block(test: true, output: "external-b", filter: onlyA, smart: false), .outputNotActive)
+        expectEqual(block(output: "external-a", filter: onlyA, capture: .microphone), .microphoneInUse)
+
+        let onlyEmpty = OutputFilter(mode: .only)
+        expectEqual(block(output: "external-a", filter: onlyEmpty), .outputNotActive)
+        expectEqual(block(test: true, output: "external-a", filter: onlyEmpty), .outputNotActive)
+        expectEqual(block(enabled: false, filter: onlyEmpty), .paused) // Existing Auto-off label stays first.
+
+        let exceptA = OutputFilter(mode: .except, outputs: ["external-a": "A"])
+        expectEqual(block(output: "external-a", filter: exceptA), .outputNotActive)
+        expectEqual(block(test: true, output: "external-a", filter: exceptA), .outputNotActive)
+        expectNil(block(output: "external-b", filter: exceptA))
+        expectNil(block(test: true, output: "external-b", filter: exceptA))
+
+        let exceptEmpty = OutputFilter(mode: .except)
+        expectNil(block(output: "external-a", filter: exceptEmpty))
+        expectNil(block(test: true, output: "external-b", filter: exceptEmpty))
+
+        // A selection saved before the display re-enumerated still matches the suffixed UID.
+        let displayBase = "1E6D0677-0000-0000-081C-0103803C2278"
+        let displaySuffixed = displayBase + "_0C80D020"
+        let savedBefore = OutputFilter(mode: .only, outputs: [displayBase: "LG HDR 4K"])
+        expectNil(block(output: displaySuffixed, filter: savedBefore))
+        expectNil(block(test: true, output: displaySuffixed, filter: savedBefore))
+        let excluded = OutputFilter(mode: .except, outputs: [displayBase: "LG HDR 4K"])
+        expectEqual(block(output: displaySuffixed, filter: excluded), .outputNotActive)
+        expectEqual(block(test: true, output: displaySuffixed, filter: excluded), .outputNotActive)
+    }
 }
 
 @main
@@ -176,6 +268,8 @@ enum PolicyChecks {
         policy.testPresenceReturnIsOneEventAfterFiveMinutes()
         policy.testPresenceSurvivesSessionSuspension()
         policy.testIdleRequiresBothNoInputAndNoAudio()
+        policy.testOutputFilterModes()
+        policy.testOutputFilterBlocksSignals()
         func classify(_ transport: UInt32 = kAudioDeviceTransportTypeBuiltIn,
                       _ terminals: [UInt32] = [], sources: [UInt32] = [], alive: Bool = true,
                       hasOutput: Bool = true, suboutputs: [OutputKind] = []) -> OutputKind {
@@ -214,7 +308,10 @@ enum PolicyChecks {
         }
         expectEqual(AppText.builtInSpeakers.localized(in: .french), "Haut-parleurs du Mac utilisés · aucun réveil nécessaire")
         expectEqual(AppText.builtInSpeakers.localized(in: .english), "Mac speakers in use · no wake-up needed")
+        expectEqual(AppText.outputNotActive.localized(in: .french), "Sortie actuelle non active pour le réveil")
+        expectEqual(AppText.outputNotActive.localized(in: .english), "Current output not active for wake-ups")
+        expectEqual(AppText.noOutputsSelectedHelp.localized(in: .english), "No outputs selected · wake-ups inactive")
         let updateChecks = runUpdateChecks()
-        print("Passed \(checkCount + updateChecks) native policy, output-classification, localization and update checks (\(updateChecks) update checks). No audio played.")
+        print("Passed \(checkCount + updateChecks) native policy, output-filter, output-classification, localization and update checks (\(updateChecks) update checks). No audio played.")
     }
 }

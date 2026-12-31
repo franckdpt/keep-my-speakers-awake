@@ -1,7 +1,7 @@
 import Foundation
 
 public enum PlaybackBlock: String, Equatable {
-    case paused, unavailableSession, wrongOutput, unknownActivity
+    case paused, unavailableSession, wrongOutput, outputNotActive, unknownActivity
     case microphoneInUse, unknownCapture, inactive
 }
 
@@ -9,14 +9,14 @@ public enum PlaybackTrigger {
     case automatic, manualTest
 }
 
-/// Explicit tests bypass the schedule and inactivity check, never the session, screen, external-output, or capture protection.
+/// Explicit tests bypass the schedule and inactivity check, never the session, screen, external-output, filter, or capture protection.
 public struct PlaybackPolicy {
     public static let interval: TimeInterval = 600
     public static let idleThreshold: TimeInterval = 300
 
     public static func block(
         enabled: Bool, trigger: PlaybackTrigger, sessionAvailable: Bool, screenAvailable: Bool = true,
-        externalOutputUID: String?, smartMode: Bool,
+        externalOutputUID: String?, outputFilter: OutputFilter = OutputFilter(), smartMode: Bool,
         activityKnown: Bool, audioBusy: Bool,
         captureState: CaptureState = .clear,
         idleSeconds: TimeInterval?
@@ -29,6 +29,7 @@ public struct PlaybackPolicy {
             return .unavailableSession
         }
         guard let externalOutputUID, !externalOutputUID.isEmpty else { return .wrongOutput }
+        guard outputFilter.allows(externalOutputUID) else { return .outputNotActive }
         // Microphone protection applies to every signal, independently of Smart Mode.
         switch captureState {
         case .microphone: return .microphoneInUse

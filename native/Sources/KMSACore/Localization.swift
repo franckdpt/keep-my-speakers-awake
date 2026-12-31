@@ -37,6 +37,20 @@ public enum AppText: String, CaseIterable {
     case openAtLogin
     case builtInSpeakers
     case noExternalOutput
+    case activeOutputs
+    case activeOutputsHelp
+    case allExternalOutputs
+    case onlySelectedOutputs
+    case allExceptSelectedOutputs
+    case outputsForFilteredModes
+    case wakeOnlyOn
+    case neverWake
+    case noOutputsSelected
+    case noOutputsSelectedHelp
+    case noExternalOutputs
+    case notConnectedOutput
+    case currentOutputBadge
+    case outputNotActive
     case quit
     case githubRepository
     case checkUpdates, checkingUpdates, appUpToDate, updateAvailable, updateExplanation
@@ -84,6 +98,20 @@ public enum AppText: String, CaseIterable {
         case .openAtLogin: copy = ("Ouvrir avec la session", "Open at login")
         case .builtInSpeakers: copy = ("Haut-parleurs du Mac utilisés · aucun réveil nécessaire", "Mac speakers in use · no wake-up needed")
         case .noExternalOutput: copy = ("Aucune sortie audio externe utilisable", "No usable external audio output")
+        case .activeOutputs: copy = ("Sorties actives", "Active outputs")
+        case .activeOutputsHelp: copy = ("Le réveil ne fonctionne que si la sortie actuelle correspond à ce filtre.", "Wake-ups only run when the current output matches this filter.")
+        case .allExternalOutputs: copy = ("Toutes les sorties externes", "All external outputs")
+        case .onlySelectedOutputs: copy = ("Sorties sélectionnées uniquement", "Selected outputs only")
+        case .allExceptSelectedOutputs: copy = ("Toutes sauf les sélectionnées", "All except selected")
+        case .outputsForFilteredModes: copy = ("Sorties utilisées par les modes filtrés", "Outputs used by the filtered modes")
+        case .wakeOnlyOn: copy = ("Réveil uniquement sur :", "Wake up only on:")
+        case .neverWake: copy = ("Ne jamais réveiller ces sorties :", "Never wake up these outputs:")
+        case .noOutputsSelected: copy = ("Aucune sortie sélectionnée", "No outputs selected")
+        case .noOutputsSelectedHelp: copy = ("Aucune sortie sélectionnée · réveil désactivé", "No outputs selected · wake-ups inactive")
+        case .noExternalOutputs: copy = ("Aucune sortie audio externe connectée", "No external audio output connected")
+        case .notConnectedOutput: copy = ("Non connectée", "Not connected")
+        case .currentOutputBadge: copy = ("Sortie actuelle", "Current output")
+        case .outputNotActive: copy = ("Sortie actuelle non active pour le réveil", "Current output not active for wake-ups")
         case .githubRepository: copy = ("GitHub : étoiles, questions et signalements", "GitHub: stars, issues and source code")
         case .checkUpdates: copy = ("Chercher une mise à jour", "Check for Updates")
         case .checkingUpdates: copy = ("Recherche en cours…", "Checking for updates…")

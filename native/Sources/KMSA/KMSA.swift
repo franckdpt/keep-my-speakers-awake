@@ -748,9 +748,9 @@ struct OutputFilterView: View {
     }
 
     private func outputRow(_ output: OutputChoice) -> some View {
-        let isCurrent = model.route.externalOutputUID == output.uid
+        let isCurrent = model.isCurrentOutput(output)
         return Toggle(isOn: Binding(
-            get: { model.outputFilter.outputs[output.uid] != nil },
+            get: { model.outputFilter.outputs[OutputFilter.canonicalUID(output.uid)] != nil },
             set: { model.setOutputSelected(output, $0) }
         )) {
             VStack(alignment: .leading, spacing: 1) {

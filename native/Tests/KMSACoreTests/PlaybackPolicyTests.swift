@@ -185,6 +185,33 @@ final class PlaybackPolicyTests {
         let data = try! JSONEncoder().encode(onlyA)
         expectEqual(try! JSONDecoder().decode(OutputFilter.self, from: data), onlyA)
         expectEqual(OutputFilterMode.allCases.map(\.rawValue), ["all", "only", "except"])
+
+        // Display UIDs gain a stream suffix after re-enumeration; the base UID is stable.
+        let displayBase = "1E6D0677-0000-0000-081C-0103803C2278"
+        let displaySuffixed = displayBase + "_0C80D020"
+        expectEqual(OutputFilter.canonicalUID(displaySuffixed), displayBase)
+        expectEqual(OutputFilter.canonicalUID(displayBase), displayBase)
+        expectEqual(OutputFilter.canonicalUID(displaySuffixed + "_1A2B3C4D"), displayBase)
+        expectEqual(OutputFilter.canonicalUID("device_1234567"), "device_1234567")
+        expectEqual(OutputFilter.canonicalUID("device_123456789"), "device_123456789")
+        expectEqual(OutputFilter.canonicalUID("device_ZZZZZZZZ"), "device_ZZZZZZZZ")
+        expectEqual(OutputFilter.canonicalUID("  " + displaySuffixed + " "), displayBase)
+        expectEqual(OutputFilter.canonicalUID(""), "")
+        let usbUID = "AppleUSBAudioEngine:Samson Technologies:Samson Q2U Microphone:160000:2,1"
+        expectEqual(OutputFilter.canonicalUID(usbUID), usbUID)
+
+        let tickedBase = OutputFilter(mode: .only, outputs: [displayBase: "LG HDR 4K"])
+        expectEqual(tickedBase.allows(displaySuffixed), true)
+        expectEqual(tickedBase.allows(displayBase), true)
+        let tickedSuffixed = OutputFilter(mode: .only, outputs: [displaySuffixed: "LG HDR 4K"])
+        expectEqual(tickedSuffixed.outputs, [displayBase: "LG HDR 4K"])
+        expectEqual(tickedSuffixed.allows(displayBase), true)
+        let legacyJSON = Data(#"{"mode":"only","outputs":{"1E6D0677-0000-0000-081C-0103803C2278_0C80D020":"LG HDR 4K"}}"#.utf8)
+        expectEqual(try! JSONDecoder().decode(OutputFilter.self, from: legacyJSON), tickedBase)
+        let exceptSuffixed = OutputFilter(mode: .except, outputs: [displaySuffixed: "LG HDR 4K"])
+        expectEqual(exceptSuffixed.allows(displayBase), false)
+        expectEqual(exceptSuffixed.allows(displaySuffixed), false)
+        expectEqual(exceptSuffixed.allows("5A63346B-0000-0000-0C1E-0104B53C2278_0C80E020"), true)
         expectEqual(OutputFilterMode.all.text.localized(in: .english), "All external outputs")
         expectEqual(OutputFilterMode.only.text.localized(in: .english), "Selected outputs only")
         expectEqual(OutputFilterMode.except.text.localized(in: .french), "Toutes sauf les sélectionnées")
@@ -214,6 +241,16 @@ final class PlaybackPolicyTests {
         let exceptEmpty = OutputFilter(mode: .except)
         expectNil(block(output: "external-a", filter: exceptEmpty))
         expectNil(block(test: true, output: "external-b", filter: exceptEmpty))
+
+        // A selection saved before the display re-enumerated still matches the suffixed UID.
+        let displayBase = "1E6D0677-0000-0000-081C-0103803C2278"
+        let displaySuffixed = displayBase + "_0C80D020"
+        let savedBefore = OutputFilter(mode: .only, outputs: [displayBase: "LG HDR 4K"])
+        expectNil(block(output: displaySuffixed, filter: savedBefore))
+        expectNil(block(test: true, output: displaySuffixed, filter: savedBefore))
+        let excluded = OutputFilter(mode: .except, outputs: [displayBase: "LG HDR 4K"])
+        expectEqual(block(output: displaySuffixed, filter: excluded), .outputNotActive)
+        expectEqual(block(test: true, output: displaySuffixed, filter: excluded), .outputNotActive)
     }
 }
 

@@ -281,8 +281,12 @@ when the driver omits terminal metadata. Built-in audio uses the selected data
 source or stream terminal to distinguish the Mac's speakers from its analog or
 digital external port. Unknown and virtual outputs remain unavailable.
 The optional output filter matches the current external output's Core Audio UID
-against the saved filter mode and ticked UIDs. A filtered-out output blocks
-automatic wake-ups and manual Test with `outputNotActive`; built-in speakers and
+against the saved filter mode and ticked UIDs. Display devices can gain an
+eight-hex-digit stream suffix (for example `_0C80D020`) after re-enumeration, so
+matching uses the stable base UID before that suffix. Devices whose UID session
+segment changes on reconnect are re-keyed by exact name only when the name
+matches exactly one connected output. A filtered-out output blocks automatic
+wake-ups and manual Test with `outputNotActive`; built-in speakers and
 unavailable outputs remain ineligible. The menu-bar icon is active only when Auto
 is on and the current output passes the filter. Missing filter defaults to All
 external outputs, preserving existing preferences.

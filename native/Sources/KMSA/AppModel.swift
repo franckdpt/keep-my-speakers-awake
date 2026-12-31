@@ -178,13 +178,41 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private func updateAvailableOutputs() {
         let outputs = readOutputs()
         if outputs != availableOutputs { availableOutputs = outputs }
-        var updated = outputFilter
-        var renamed = false
-        for output in outputs where updated.outputs[output.uid] != nil && updated.outputs[output.uid] != output.name {
-            updated.outputs[output.uid] = output.name
-            renamed = true
+        var updated = outputFilter.normalized()
+        var changed = updated != outputFilter
+
+        // Refresh saved names for outputs matched by stable base UID.
+        var connectedByCanonical: [String: HAL.Output] = [:]
+        for output in outputs {
+            let key = OutputFilter.canonicalUID(output.uid)
+            if connectedByCanonical[key] == nil { connectedByCanonical[key] = output }
         }
-        if renamed {
+        for uid in updated.outputs.keys {
+            guard let output = connectedByCanonical[uid], updated.outputs[uid] != output.name else { continue }
+            updated.outputs[uid] = output.name
+            changed = true
+        }
+
+        // Some devices also change session-specific UID segments on reconnect
+        // (USB audio entries do). Re-key a saved selection only when its exact
+        // name matches exactly one connected, not-yet-selected output.
+        let connectedKeys = Set(connectedByCanonical.keys)
+        let missing = updated.outputs
+            .filter { !connectedKeys.contains($0.key) }
+            .sorted { $0.key < $1.key }
+        for (uid, name) in missing {
+            guard !name.isEmpty,
+                  outputs.filter({ $0.name == name }).count == 1,
+                  let target = outputs.first(where: { $0.name == name && updated.outputs[OutputFilter.canonicalUID($0.uid)] == nil })
+            else { continue }
+            let targetKey = OutputFilter.canonicalUID(target.uid)
+            guard !targetKey.isEmpty, updated.outputs[targetKey] == nil else { continue }
+            updated.outputs.removeValue(forKey: uid)
+            updated.outputs[targetKey] = target.name
+            changed = true
+        }
+
+        if changed {
             outputFilter = updated
             persistOutputFilter()
         }
@@ -206,16 +234,26 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     var isOutputEligible: Bool { allows(route) }
 
     var outputChoices: [OutputChoice] {
-        let connected = availableOutputs.map { OutputChoice(uid: $0.uid, name: $0.name, connected: true) }
-        let connectedUIDs = Set(availableOutputs.map(\.uid))
+        var seen = Set<String>()
+        var connected: [OutputChoice] = []
+        for output in availableOutputs {
+            let uid = OutputFilter.canonicalUID(output.uid)
+            guard !uid.isEmpty, seen.insert(uid).inserted else { continue }
+            connected.append(OutputChoice(uid: uid, name: output.name, connected: true))
+        }
         let disconnected = outputFilter.outputs
-            .filter { !connectedUIDs.contains($0.key) }
-            .map { OutputChoice(uid: $0.key, name: $0.value, connected: false) }
+            .filter { !seen.contains(OutputFilter.canonicalUID($0.key)) }
+            .map { OutputChoice(uid: OutputFilter.canonicalUID($0.key), name: $0.value, connected: false) }
         return (connected + disconnected).sorted { lhs, rhs in
             if lhs.connected != rhs.connected { return lhs.connected }
             let order = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
             return order == .orderedSame ? lhs.uid < rhs.uid : order == .orderedAscending
         }
+    }
+
+    func isCurrentOutput(_ output: OutputChoice) -> Bool {
+        guard let uid = route.externalOutputUID else { return false }
+        return OutputFilter.canonicalUID(uid) == OutputFilter.canonicalUID(output.uid)
     }
 
     var outputFilterSummary: String {
@@ -235,11 +273,12 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func setOutputSelected(_ output: OutputChoice, _ selected: Bool) {
-        guard (outputFilter.outputs[output.uid] != nil) != selected else { return }
+        let key = OutputFilter.canonicalUID(output.uid)
+        guard !key.isEmpty, (outputFilter.outputs[key] != nil) != selected else { return }
         let wasEligible = isOutputEligible
-        var updated = outputFilter
-        if selected { updated.outputs[output.uid] = output.name }
-        else { updated.outputs.removeValue(forKey: output.uid) }
+        var updated = outputFilter.normalized()
+        if selected { updated.outputs[key] = output.name }
+        else { updated.outputs.removeValue(forKey: key) }
         outputFilter = updated
         outputFilterChanged(wasEligible: wasEligible, setting: "selectedOutputs", value: updated.outputs.keys.sorted())
     }
@@ -291,6 +330,7 @@ final class AppModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         now = clock()
         let current = readRoute()
         if current != route {
+            updateAvailableOutputs()
             log("route_changed", ["device": current.device,
                                   "externalOutputEligible": current.externalOutputUID != nil,
                                   "outputAllowed": current.externalOutputUID.map { outputFilter.allows($0) } ?? false,

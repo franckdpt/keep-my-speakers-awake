@@ -136,6 +136,52 @@ extension AppModel {
         precondition(restored.outputFilter == model.outputFilter)
         precondition(restored.isOutputEligible && restored.canTest && restored.block == nil)
 
-        print("Output filter checks passed: default All, whitelist/blacklist truth table, empty lists, automatic and manual blocking, stop/resume on mode and tick changes, new device left unticked, disconnected selection retained, built-in exclusion and persisted selection. Silent in-memory players only.")
+        // A display UID gains a stream suffix after re-enumeration. A selection saved
+        // under the base UID must still match, and the checklist must show it ticked.
+        model.setOutputSelected(OutputChoice(uid: outB.uid, name: outB.name, connected: true), false)
+        let displayBase = "1E6D0677-0000-0000-081C-0103803C2278"
+        let displaySuffixed = displayBase + "_0C80D020"
+        model.setOutputSelected(OutputChoice(uid: displayBase, name: "LG HDR 4K", connected: false), true)
+        precondition(model.outputFilter.outputs == [displayBase: "LG HDR 4K"])
+        precondition(!model.isOutputEligible) // Still routed to the deselected TV in this scenario.
+        route = HAL.Route(device: 9, uid: displaySuffixed, name: "LG HDR 4K", outputKind: .external, alive: true)
+        available = [HAL.Output(uid: displaySuffixed, name: "LG HDR 4K")]
+        model.stop()
+        clock.addTimeInterval(1)
+        model.tick()
+        precondition(model.isOutputEligible && model.canTest && model.block == nil)
+        guard let displayChoice = model.outputChoices.first(where: { $0.connected }) else {
+            preconditionFailure("The suffixed display output must be listed as connected")
+        }
+        precondition(displayChoice.uid == displayBase)
+        precondition(model.outputFilter.outputs[displayChoice.uid] != nil)
+        precondition(model.isCurrentOutput(displayChoice))
+
+        // USB device UIDs can change a session segment on reconnect. An exact, unique
+        // name match re-keys the saved selection to the current UID.
+        let usbOld = "AppleUSBAudioEngine:Samson Technologies:Samson Q2U Microphone:160000:2,1"
+        let usbNew = "AppleUSBAudioEngine:Samson Technologies:Samson Q2U Microphone:2163000:2,1"
+        model.setOutputSelected(displayChoice, false)
+        model.setOutputSelected(OutputChoice(uid: usbOld, name: "Samson Q2U Microphone", connected: false), true)
+        route = HAL.Route(device: 10, uid: usbNew, name: "Samson Q2U Microphone", outputKind: .external, alive: true)
+        available = [HAL.Output(uid: usbNew, name: "Samson Q2U Microphone")]
+        model.stop()
+        clock.addTimeInterval(1)
+        model.tick()
+        precondition(model.outputFilter.outputs == [usbNew: "Samson Q2U Microphone"])
+        precondition(model.isOutputEligible && model.canTest && model.block == nil)
+
+        // The same name on two connected outputs is ambiguous and must not migrate.
+        let usbOther = "AppleUSBAudioEngine:Samson Technologies:Samson Q2U Microphone:999000:2,1"
+        route = HAL.Route(device: 11, uid: usbOther, name: "Samson Q2U Microphone", outputKind: .external, alive: true)
+        available = [HAL.Output(uid: usbNew, name: "Samson Q2U Microphone"),
+                     HAL.Output(uid: usbOther, name: "Samson Q2U Microphone")]
+        model.stop()
+        clock.addTimeInterval(1)
+        model.tick()
+        precondition(model.outputFilter.outputs == [usbNew: "Samson Q2U Microphone"])
+        precondition(!model.isOutputEligible && model.block == .outputNotActive)
+
+        print("Output filter checks passed: default All, whitelist/blacklist truth table, empty lists, automatic and manual blocking, stop/resume on mode and tick changes, new device left unticked, disconnected selection retained, built-in exclusion, persisted selection, display stream suffix matching and unique-name USB re-keying. Silent in-memory players only.")
     }
 }
